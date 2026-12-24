@@ -3,3 +3,4 @@ hirevyr-output-*/
 __pycache__/
 *.zip
 .env
+.venv/

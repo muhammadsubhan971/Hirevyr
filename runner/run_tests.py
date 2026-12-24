@@ -133,7 +133,12 @@ def _docker_run(workspace: Path, output: Path, timeout_s: int = TIMEOUT_S) -> tu
             pass
 
 
-def run_task(task: str, layers: list[str], tasks_root: Path | None = None) -> dict[str, Any]:
+def run_task(
+    task: str,
+    layers: list[str],
+    tasks_root: Path | None = None,
+    files: dict[str, str] | None = None,
+) -> dict[str, Any]:
     start = time.monotonic()
     task_dir = (tasks_root or TASKS_DIR) / task
     if not task_dir.is_dir():
@@ -146,6 +151,13 @@ def run_task(task: str, layers: list[str], tasks_root: Path | None = None) -> di
         src = workspace / "src"
         src.mkdir()
         _copy_layers(task_dir, layers, src)
+        if files:
+            for name, content in files.items():
+                if name not in {"app.py", "limiter.py"}:
+                    raise RunnerError(f"invalid submitted filename: {name}")
+                if not isinstance(content, str) or len(content.encode("utf-8")) > 50 * 1024:
+                    raise RunnerError(f"invalid submitted file: {name}")
+                (src / name).write_text(content, encoding="utf-8")
         for test_dir in ("visible_tests", "hidden_tests"):
             source = task_dir / test_dir
             if not source.is_dir():

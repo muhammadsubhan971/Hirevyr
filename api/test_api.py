@@ -1,0 +1,288 @@
+from pathlib import Path
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from ai import gateway
+from api import main
+
+
+client = TestClient(main.app)
+
+
+def make_task(root):
+    task = root / "sample"
+    starter = task / "starter"
+    starter.mkdir(parents=True)
+    (task / "brief.md").write_text("Fix the limiter", encoding="utf-8")
+    (starter / "app.py").write_text("app source", encoding="utf-8")
+    (starter / "limiter.py").write_text("limiter source", encoding="utf-8")
+    (starter / "store.py").write_text("readonly store", encoding="utf-8")
+    return task
+
+
+def test_get_task_returns_brief_starter_and_readonly_files(tmp_path, monkeypatch):
+    make_task(tmp_path)
+    monkeypatch.setattr(main.run_tests, "TASKS_DIR", tmp_path)
+
+    response = client.get("/tasks/sample")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "task": "sample", "brief": "Fix the limiter",
+        "files": {"app.py": "app source", "limiter.py": "limiter source"},
+        "readonly_files": {"store.py": "readonly store"},
+    }
+
+
+def test_valid_submission_limits_hidden_output(monkeypatch):
+    monkeypatch.setattr(main.run_tests, "TASKS_DIR", Path("tasks"))
+    monkeypatch.setattr(main.run_tests, "run_task", lambda task, layers, files: {
+        "status": "passed", "duration_s": 0.25,
+        "tests": [
+            {"name": "visible_ok", "suite": "visible", "outcome": "passed"},
+            {"name": "secret_test", "suite": "hidden", "outcome": "passed"},
+        ],
+    })
+
+    response = client.post("/submissions", json={"task": "rate_limiter", "files": {"app.py": "ok"}})
+
+    assert response.status_code == 200
+    assert response.json()["hidden"] == {"passed": 1, "failed": 0}
+
+
+def test_runner_error_returns_generic_503_and_logs_detail(monkeypatch, caplog):
+    monkeypatch.setattr(main.run_tests, "TASKS_DIR", Path("tasks"))
+
+    def fail_runner(task, layers, files):
+        raise main.run_tests.RunnerError("private diagnostic")
+
+    monkeypatch.setattr(main.run_tests, "run_task", fail_runner)
+    response = client.post("/submissions", json={"task": "rate_limiter", "files": {}})
+
+    assert response.status_code == 503
+    assert response.json() == {"detail": "submission service unavailable"}
+    assert "private diagnostic" in caplog.text
+
+
+def test_submission_rejects_store_file():
+    response = client.post("/submissions", json={"task": "rate_limiter", "files": {"store.py": "bad"}})
+
+    assert response.status_code == 400
+
+
+def test_fake_chat_returns_gateway_shape(monkeypatch):
+    monkeypatch.setenv("AI_PROVIDER", "fake")
+    monkeypatch.setenv("AI_MODEL", "test-fake")
+
+    response = client.post("/chat", json={"messages": [{"role": "user", "content": "hello"}]})
+
+    assert response.status_code == 200
+    assert response.json()["text"] == "Fake response"
+    assert response.json()["input_tokens"] > 0
+    assert response.json()["output_tokens"] == 3
+    assert response.json()["provider"] == "fake"
+    assert response.json()["model"] == "test-fake"
+
+
+def test_openai_compatible_chat_uses_mocked_http(monkeypatch):
+    monkeypatch.setenv("AI_PROVIDER", "openai_compatible")
+    monkeypatch.setenv("AI_MODEL", "example-model")
+    monkeypatch.setenv("AI_API_KEY", "secret-key")
+    monkeypatch.setenv("AI_BASE_URL", "https://provider.invalid/v1")
+    observed = {}
+
+    class MockClient:
+        def __init__(self, timeout):
+            observed["timeout"] = timeout
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def post(self, url, headers, json):
+            observed.update(url=url, headers=headers, payload=json)
+            return httpx.Response(
+                200,
+                json={
+                    "choices": [{"message": {"content": "mock answer"}}],
+                    "usage": {"prompt_tokens": 7, "completion_tokens": 2},
+                },
+                request=httpx.Request("POST", url),
+            )
+
+    monkeypatch.setattr(gateway.httpx, "Client", MockClient)
+    response = client.post("/chat", json={"messages": [{"role": "user", "content": "hello"}]})
+
+    assert response.status_code == 200
+    assert response.json()["text"] == "mock answer"
+    assert response.json()["input_tokens"] == 7
+    assert observed["timeout"] == 60.0
+    assert observed["payload"]["max_tokens"] == gateway.MAX_TOKENS
+    assert "max_completion_tokens" not in observed["payload"]
+    assert observed["payload"]["messages"][0]["role"] == "system"
+
+
+def test_openai_base_url_uses_max_tokens_name(monkeypatch):
+    monkeypatch.setenv("AI_PROVIDER", "openai_compatible")
+    monkeypatch.setenv("AI_MODEL", "example-model")
+    monkeypatch.setenv("AI_API_KEY", "secret-key")
+    monkeypatch.delenv("AI_BASE_URL", raising=False)
+    observed = {}
+
+    class MockClient:
+        def __init__(self, timeout):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def post(self, url, headers, json):
+            observed.update(url=url, payload=json)
+            return httpx.Response(
+                200,
+                json={"choices": [{"message": {"content": "answer"}}]},
+                request=httpx.Request("POST", url),
+            )
+
+    monkeypatch.setattr(gateway.httpx, "Client", MockClient)
+    result = gateway.chat([{"role": "user", "content": "hello"}], "system")
+
+    assert observed["url"] == "https://api.openai.com/v1/chat/completions"
+    assert observed["payload"]["max_completion_tokens"] == gateway.MAX_TOKENS
+    assert "max_tokens" not in observed["payload"]
+    assert result["text"] == "answer"
+
+
+def test_anthropic_chat_uses_mocked_http(monkeypatch):
+    monkeypatch.setenv("AI_PROVIDER", "anthropic")
+    monkeypatch.setenv("AI_MODEL", "example-model")
+    monkeypatch.setenv("AI_API_KEY", "secret-key")
+    monkeypatch.setenv("AI_BASE_URL", "https://provider.invalid")
+    observed = {}
+
+    class MockClient:
+        def __init__(self, timeout):
+            observed["timeout"] = timeout
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def post(self, url, headers, json):
+            observed.update(url=url, headers=headers, payload=json)
+            return httpx.Response(
+                200,
+                json={
+                    "content": [{"type": "text", "text": "anthropic answer"}],
+                    "usage": {"input_tokens": 8, "output_tokens": 3},
+                },
+                request=httpx.Request("POST", url),
+            )
+
+    monkeypatch.setattr(gateway.httpx, "Client", MockClient)
+    response = client.post("/chat", json={"messages": [{"role": "user", "content": "hello"}]})
+
+    assert response.status_code == 200
+    assert response.json()["text"] == "anthropic answer"
+    assert response.json()["input_tokens"] == 8
+    assert observed["url"] == "https://provider.invalid/v1/messages"
+    assert observed["headers"]["x-api-key"] == "secret-key"
+
+
+@pytest.mark.parametrize("messages", [
+    [],
+    [{"role": "system", "content": "no"}],
+    [{"role": "user", "content": "x" * 8001}],
+    [{"role": "user", "content": "x"}] * 21,
+    [{"role": "user", "content": "question"}, {"role": "assistant", "content": "answer"}],
+    [{"role": "user", "content": "  "}],
+])
+def test_chat_rejects_invalid_messages(monkeypatch, messages):
+    monkeypatch.setenv("AI_PROVIDER", "fake")
+
+    response = client.post("/chat", json={"messages": messages})
+
+    assert response.status_code == 422
+
+
+def test_provider_failure_does_not_expose_api_key(monkeypatch):
+    monkeypatch.setenv("AI_PROVIDER", "openai_compatible")
+    monkeypatch.setenv("AI_MODEL", "example-model")
+    monkeypatch.setenv("AI_API_KEY", "secret-key")
+    monkeypatch.setattr(gateway.httpx, "Client", lambda timeout: (_ for _ in ()).throw(httpx.ConnectError("failed")))
+
+    response = client.post("/chat", json={"messages": [{"role": "user", "content": "hello"}]})
+
+    assert response.status_code == 502
+    assert "secret-key" not in response.text
+
+
+@pytest.mark.parametrize("reply_text", ["", None])
+def test_empty_provider_reply_is_gateway_error(monkeypatch, reply_text):
+    monkeypatch.setenv("AI_PROVIDER", "openai_compatible")
+    monkeypatch.setenv("AI_MODEL", "example-model")
+    monkeypatch.setenv("AI_API_KEY", "secret-key")
+
+    class MockClient:
+        def __init__(self, timeout):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def post(self, url, headers, json):
+            return httpx.Response(
+                200,
+                json={"choices": [{"message": {"content": reply_text}}]},
+                request=httpx.Request("POST", url),
+            )
+
+    monkeypatch.setattr(gateway.httpx, "Client", MockClient)
+    with pytest.raises(gateway.GatewayError):
+        gateway.chat([{"role": "user", "content": "hello"}], "system")
+
+
+def test_provider_failure_log_contains_only_type_and_status(monkeypatch, caplog):
+    monkeypatch.setenv("AI_PROVIDER", "openai_compatible")
+    monkeypatch.setenv("AI_MODEL", "example-model")
+    monkeypatch.setenv("AI_API_KEY", "secret-key")
+
+    class MockClient:
+        def __init__(self, timeout):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def post(self, url, headers, json):
+            return httpx.Response(
+                401,
+                text="private response body and secret-key",
+                headers={"x-private": "private header"},
+                request=httpx.Request("POST", url, headers=headers),
+            )
+
+    monkeypatch.setattr(gateway.httpx, "Client", MockClient)
+    response = client.post("/chat", json={"messages": [{"role": "user", "content": "hello"}]})
+
+    assert response.status_code == 502
+    assert "HTTPStatusError" in caplog.text
+    assert "http_status=401" in caplog.text
+    assert "secret-key" not in caplog.text
+    assert "private response body" not in caplog.text
+    assert "private header" not in caplog.text

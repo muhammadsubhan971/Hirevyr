@@ -1,0 +1,5 @@
+hirevyr-work-*/
+hirevyr-output-*/
+__pycache__/
+*.zip
+.env

@@ -26,6 +26,8 @@ app.add_middleware(
 logger = logging.getLogger(__name__)
 ALLOWED_FILES = {"app.py", "limiter.py"}
 MAX_FILE_BYTES = 50 * 1024
+MAX_EXTRA_FILES = 10
+EXTRA_FILE_NAME = re.compile(r"^[a-z_][a-z0-9_]*\.py$")
 TASK_NAME = re.compile(r"^[A-Za-z0-9_-]+$")
 SYSTEM_PROMPT = "You are a coding assessment assistant. Help the candidate reason about the supplied code without revealing hidden tests."
 
@@ -74,11 +76,22 @@ def get_task(task: str) -> dict[str, Any]:
 @app.post("/submissions")
 def submit(submission: Submission) -> dict[str, Any]:
     _task_dir(submission.task)
+    extra_files = 0
     for name, content in submission.files.items():
-        if name not in ALLOWED_FILES:
+        if name in {"store.py", "conftest.py"} or name.startswith("test_"):
             raise HTTPException(status_code=400, detail="invalid filename")
+        if name not in ALLOWED_FILES:
+            if not EXTRA_FILE_NAME.fullmatch(name) or name[:-3] in run_tests.BLOCKED_IMPORT_NAMES:
+                raise HTTPException(status_code=400, detail="invalid filename")
+            extra_files += 1
+            if extra_files > MAX_EXTRA_FILES:
+                raise HTTPException(status_code=400, detail="at most 10 extra Python files are allowed")
         if len(content.encode("utf-8")) > MAX_FILE_BYTES:
             raise HTTPException(status_code=413, detail="file exceeds 50 KB")
+        try:
+            run_tests.validate_submission_source(name, content)
+        except run_tests.RunnerError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
     try:
         result = run_tests.run_task(submission.task, ["starter"], files=submission.files)
     except run_tests.RunnerError as exc:

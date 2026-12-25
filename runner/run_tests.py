@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -23,6 +25,40 @@ BLOCKED_NAMES = {"conftest.py", "pytest.ini"}
 BLOCKED_IMPORT_NAMES = {
     "pytest", "_pytest", "pluggy", "iniconfig", "packaging", "sitecustomize", "usercustomize",
 }
+SUBMISSION_FILE_NAME = re.compile(r"^[a-z_][a-z0-9_]*\.py$")
+MAX_SUBMISSION_FILE_BYTES = 50 * 1024
+MAX_EXTRA_SUBMISSION_FILES = 10
+
+
+def validate_submission_source(name: str, content: str) -> None:
+    if name in {"store.py", "conftest.py"} or name.startswith("test_"):
+        raise RunnerError(f"submission cannot include protected file: {name}")
+    if not SUBMISSION_FILE_NAME.fullmatch(name):
+        raise RunnerError(f"invalid submission filename: {name}")
+    if name[:-3] in BLOCKED_IMPORT_NAMES:
+        raise RunnerError(f"submission filename uses blocked Python import name: {name}")
+    if len(content.encode("utf-8")) > MAX_SUBMISSION_FILE_BYTES:
+        raise RunnerError(f"submission file exceeds 50 KB: {name}")
+    try:
+        tree = ast.parse(content, filename=name)
+    except SyntaxError:
+        return
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            modules = [alias.name.split(".", 1)[0] for alias in node.names]
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            modules = [node.module.split(".", 1)[0]]
+        elif isinstance(node, ast.Call) and node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
+            function = node.func
+            dynamic_import = isinstance(function, ast.Name) and function.id == "__import__"
+            dynamic_import = dynamic_import or (
+                isinstance(function, ast.Attribute) and function.attr == "import_module"
+            )
+            modules = [node.args[0].value.split(".", 1)[0]] if dynamic_import else []
+        else:
+            continue
+        if any(module in BLOCKED_IMPORT_NAMES for module in modules):
+            raise RunnerError(f"submission imports a blocked Python module: {name}")
 
 
 class RunnerError(Exception):
@@ -133,7 +169,10 @@ def _docker_run(workspace: Path, output: Path, timeout_s: int = TIMEOUT_S) -> tu
             pass
 
 
-def run_task(task: str, layers: list[str], tasks_root: Path | None = None) -> dict[str, Any]:
+def run_task(
+    task: str, layers: list[str], tasks_root: Path | None = None,
+    files: dict[str, str] | None = None,
+) -> dict[str, Any]:
     start = time.monotonic()
     task_dir = (tasks_root or TASKS_DIR) / task
     if not task_dir.is_dir():
@@ -146,6 +185,15 @@ def run_task(task: str, layers: list[str], tasks_root: Path | None = None) -> di
         src = workspace / "src"
         src.mkdir()
         _copy_layers(task_dir, layers, src)
+        submitted_files = files or {}
+        extras = sum(name not in {"app.py", "limiter.py"} for name in submitted_files)
+        if extras > MAX_EXTRA_SUBMISSION_FILES:
+            raise RunnerError("at most 10 extra Python files are allowed")
+        for name, content in submitted_files.items():
+            validate_submission_source(name, content)
+            target = src / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(content, encoding="utf-8")
         for test_dir in ("visible_tests", "hidden_tests"):
             source = task_dir / test_dir
             if not source.is_dir():

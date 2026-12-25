@@ -72,6 +72,48 @@ def test_submission_rejects_store_file():
     assert response.status_code == 400
 
 
+def test_submission_accepts_extra_python_file(monkeypatch):
+    monkeypatch.setattr(main.run_tests, "TASKS_DIR", Path("tasks"))
+    observed = {}
+
+    def capture(task, layers, files):
+        observed.update(files)
+        return {"status": "passed", "duration_s": 0.1, "tests": []}
+
+    monkeypatch.setattr(main.run_tests, "run_task", capture)
+    response = client.post("/submissions", json={"task": "rate_limiter", "files": {"app.py": "ok", "helper.py": "VALUE = 1"}})
+
+    assert response.status_code == 200
+    assert observed["helper.py"] == "VALUE = 1"
+
+
+@pytest.mark.parametrize("name", ["Store.py", "test_extra.py", "conftest.py", "bad-name.py", "pytest.py"])
+def test_submission_rejects_protected_or_invalid_extra_names(name):
+    response = client.post("/submissions", json={"task": "rate_limiter", "files": {name: "pass"}})
+
+    assert response.status_code == 400
+
+
+def test_submission_rejects_more_than_ten_extra_files():
+    files = {f"extra_{index}.py": "pass" for index in range(11)}
+
+    response = client.post("/submissions", json={"task": "rate_limiter", "files": files})
+
+    assert response.status_code == 400
+
+
+def test_submission_rejects_oversized_file():
+    response = client.post("/submissions", json={"task": "rate_limiter", "files": {"helper.py": "x" * (50 * 1024 + 1)}})
+
+    assert response.status_code == 413
+
+
+def test_submission_rejects_blocked_import():
+    response = client.post("/submissions", json={"task": "rate_limiter", "files": {"helper.py": "import pytest\n"}})
+
+    assert response.status_code == 400
+
+
 def test_fake_chat_returns_gateway_shape(monkeypatch):
     monkeypatch.setenv("AI_PROVIDER", "fake")
     monkeypatch.setenv("AI_MODEL", "test-fake")

@@ -5,7 +5,7 @@ import unittest
 import subprocess
 from pathlib import Path
 
-from runner.run_tests import RunnerError, run_task
+from runner.run_tests import RunnerError, run_task, validate_submission_source
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -22,7 +22,7 @@ def docker_available():
         return False
 
 
-@unittest.skipUnless(HAS_RATE_LIMITER, "rate_limiter task fixtures are not present")
+@unittest.skipUnless(HAS_RATE_LIMITER and docker_available(), "rate_limiter fixtures or Docker daemon are not available")
 class RateLimiterAcceptanceTests(unittest.TestCase):
     def assert_result(self, layers, status, passed, failed):
         result = run_task("rate_limiter", layers)
@@ -56,6 +56,41 @@ class TimeoutAcceptanceTest(unittest.TestCase):
 
 
 class RunnerHardeningTests(unittest.TestCase):
+    def test_submission_source_rules(self):
+        validate_submission_source("helper_file.py", "VALUE = 1\n")
+        for name in ("store.py", "test_bad.py", "conftest.py", "bad-name.py", "pytest.py"):
+            with self.subTest(name=name), self.assertRaises(RunnerError):
+                validate_submission_source(name, "VALUE = 1\n")
+        with self.assertRaises(RunnerError):
+            validate_submission_source("helper.py", "from _pytest import config\n")
+        with self.assertRaises(RunnerError):
+            validate_submission_source("helper.py", "__import__('pytest')\n")
+        with self.assertRaises(RunnerError):
+            validate_submission_source("helper.py", "x = '" + "é" * 26000 + "'\n")
+
+    def test_run_task_overlays_submitted_files(self):
+        with tempfile.TemporaryDirectory(prefix="hirevyr-files-test-", dir=ROOT) as temp_name:
+            task = Path(temp_name) / "overlay_task"
+            starter = task / "starter"
+            starter.mkdir(parents=True)
+            (starter / "app.py").write_text("ORIGINAL = True\n", encoding="utf-8")
+            (task / "visible_tests").mkdir()
+            (task / "hidden_tests").mkdir()
+            observed = {}
+
+            def capture(workspace, output, timeout_s=30):
+                observed["app"] = (workspace / "src" / "app.py").read_text(encoding="utf-8")
+                observed["helper"] = (workspace / "src" / "helper.py").read_text(encoding="utf-8")
+                return "completed", 0
+
+            from unittest.mock import patch
+            from runner import run_tests
+            with patch.object(run_tests, "_docker_run", capture):
+                result = run_task("overlay_task", ["starter"], Path(temp_name), {"app.py": "SUBMITTED = True\n", "helper.py": "HELPER = 1\n"})
+
+        self.assertEqual(observed, {"app": "SUBMITTED = True\n", "helper": "HELPER = 1\n"})
+        self.assertEqual(result["status"], "error")
+
     def test_rejects_blocked_python_import_names(self):
         blocked = (
             "pytest", "_pytest", "pluggy", "iniconfig", "packaging", "sitecustomize", "usercustomize",

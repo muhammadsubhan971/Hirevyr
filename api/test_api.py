@@ -21,6 +21,12 @@ def post_chat(messages, **overrides):
     return client.post("/chat", json=payload)
 
 
+def post_submission(files, **overrides):
+    payload = {"session_id": str(uuid4()), "task": "rate_limiter", "files": files}
+    payload.update(overrides)
+    return client.post("/submissions", json=payload)
+
+
 def make_task(root):
     task = root / "sample"
     starter = task / "starter"
@@ -46,8 +52,9 @@ def test_get_task_returns_brief_starter_and_readonly_files(tmp_path, monkeypatch
     }
 
 
-def test_valid_submission_limits_hidden_output(monkeypatch):
+def test_valid_submission_limits_hidden_output(monkeypatch, tmp_path):
     monkeypatch.setattr(main.run_tests, "TASKS_DIR", Path("tasks"))
+    monkeypatch.setattr(main, "LOG_DIR", tmp_path)
     monkeypatch.setattr(main.run_tests, "run_task", lambda task, layers, files: {
         "status": "passed", "duration_s": 0.25,
         "tests": [
@@ -56,10 +63,15 @@ def test_valid_submission_limits_hidden_output(monkeypatch):
         ],
     })
 
-    response = client.post("/submissions", json={"task": "rate_limiter", "files": {"app.py": "ok"}})
+    session_id = str(uuid4())
+    response = post_submission({"app.py": "ok"}, session_id=session_id)
 
     assert response.status_code == 200
     assert response.json()["hidden"] == {"passed": 1, "failed": 0}
+    entry = json.loads((tmp_path / f"{session_id}.jsonl").read_text(encoding="utf-8"))
+    assert entry["type"] == "test_run"
+    assert entry["data"]["code"] == {"app.py": "ok"}
+    assert "secret_test" not in response.text
 
 
 def test_runner_error_returns_generic_503_and_logs_detail(monkeypatch, caplog):
@@ -69,7 +81,7 @@ def test_runner_error_returns_generic_503_and_logs_detail(monkeypatch, caplog):
         raise main.run_tests.RunnerError("private diagnostic")
 
     monkeypatch.setattr(main.run_tests, "run_task", fail_runner)
-    response = client.post("/submissions", json={"task": "rate_limiter", "files": {}})
+    response = post_submission({})
 
     assert response.status_code == 503
     assert response.json() == {"detail": "submission service unavailable"}
@@ -77,7 +89,7 @@ def test_runner_error_returns_generic_503_and_logs_detail(monkeypatch, caplog):
 
 
 def test_submission_rejects_store_file():
-    response = client.post("/submissions", json={"task": "rate_limiter", "files": {"store.py": "bad"}})
+    response = post_submission({"store.py": "bad"})
 
     assert response.status_code == 400
 
@@ -91,7 +103,7 @@ def test_submission_accepts_extra_python_file(monkeypatch):
         return {"status": "passed", "duration_s": 0.1, "tests": []}
 
     monkeypatch.setattr(main.run_tests, "run_task", capture)
-    response = client.post("/submissions", json={"task": "rate_limiter", "files": {"app.py": "ok", "helper.py": "VALUE = 1"}})
+    response = post_submission({"app.py": "ok", "helper.py": "VALUE = 1"})
 
     assert response.status_code == 200
     assert observed["helper.py"] == "VALUE = 1"
@@ -99,7 +111,7 @@ def test_submission_accepts_extra_python_file(monkeypatch):
 
 @pytest.mark.parametrize("name", ["Store.py", "test_extra.py", "conftest.py", "bad-name.py", "pytest.py"])
 def test_submission_rejects_protected_or_invalid_extra_names(name):
-    response = client.post("/submissions", json={"task": "rate_limiter", "files": {name: "pass"}})
+    response = post_submission({name: "pass"})
 
     assert response.status_code == 400
 
@@ -107,21 +119,92 @@ def test_submission_rejects_protected_or_invalid_extra_names(name):
 def test_submission_rejects_more_than_ten_extra_files():
     files = {f"extra_{index}.py": "pass" for index in range(11)}
 
-    response = client.post("/submissions", json={"task": "rate_limiter", "files": files})
+    response = post_submission(files)
 
     assert response.status_code == 400
 
 
 def test_submission_rejects_oversized_file():
-    response = client.post("/submissions", json={"task": "rate_limiter", "files": {"helper.py": "x" * (50 * 1024 + 1)}})
+    response = post_submission({"helper.py": "x" * (50 * 1024 + 1)})
 
     assert response.status_code == 413
 
 
 def test_submission_rejects_blocked_import():
-    response = client.post("/submissions", json={"task": "rate_limiter", "files": {"helper.py": "import pytest\n"}})
+    response = post_submission({"helper.py": "import pytest\n"})
 
     assert response.status_code == 400
+
+
+@pytest.mark.parametrize(("source", "error_type", "line"), [
+    ("def broken(:\n    pass\n", "SyntaxError", 1),
+    ("def broken():\npass\n", "IndentationError", 2),
+    ("import missing_candidate_dependency\n", "ImportError", 1),
+])
+def test_submission_returns_candidate_error_detail_without_running_tests(monkeypatch, tmp_path, source, error_type, line):
+    monkeypatch.setattr(main.run_tests, "TASKS_DIR", Path("tasks"))
+    monkeypatch.setattr(main, "LOG_DIR", tmp_path)
+    monkeypatch.setattr(main.run_tests, "run_task", lambda *args, **kwargs: pytest.fail("tests must not run"))
+
+    response = post_submission({"helper.py": source})
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "error"
+    assert body["error_detail"] == {"type": error_type, "file": "helper.py", "line": line}
+    assert body["hidden"] == {"passed": 0, "failed": 0}
+    assert "traceback" not in response.text.lower()
+    assert "missing_candidate_dependency" not in response.text
+
+
+def test_events_accepts_only_code_events_and_never_returns_log_data(monkeypatch, tmp_path):
+    monkeypatch.setattr(main, "LOG_DIR", tmp_path)
+    session_id = str(uuid4())
+    response = client.post("/events", json={
+        "session_id": session_id, "type": "code_insert",
+        "data": {"file": "helper.py", "code": "VALUE = 1"},
+    })
+
+    assert response.status_code == 200
+    assert response.json() == {"status": "recorded"}
+    entry = json.loads((tmp_path / f"{session_id}.jsonl").read_text(encoding="utf-8"))
+    assert entry["type"] == "code_insert"
+    assert entry["data"] == {"file": "helper.py", "code": "VALUE = 1"}
+    assert "VALUE = 1" not in response.text
+
+
+@pytest.mark.parametrize("payload", [
+    {"session_id": "nope", "type": "code_insert", "data": {"file": "app.py", "code": "x"}},
+    {"session_id": str(uuid4()), "type": "chat_message", "data": {"file": "app.py", "code": "x"}},
+    {"session_id": str(uuid4()), "type": "code_edit", "data": {"file": "../app.py", "snapshot": "x"}},
+    {"session_id": str(uuid4()), "type": "code_edit", "data": {"file": "test_app.py", "snapshot": "x"}},
+])
+def test_events_reject_invalid_session_type_or_filename(payload):
+    response = client.post("/events", json=payload)
+
+    assert response.status_code in {400, 422}
+
+
+def test_events_reject_code_over_100_kb():
+    response = client.post("/events", json={
+        "session_id": str(uuid4()), "type": "code_edit",
+        "data": {"file": "app.py", "snapshot": "x" * (100 * 1024 + 1)},
+    })
+
+    assert response.status_code == 413
+
+
+def test_chat_writes_message_and_reply_events(monkeypatch, tmp_path):
+    monkeypatch.setattr(main, "LOG_DIR", tmp_path)
+    monkeypatch.setattr(main.controller, "fault_controller", main.controller.FaultController(tmp_path))
+    monkeypatch.setattr(gateway, "chat", lambda messages, system: gateway._response("A reply", 1, 1, "fake", "fake"))
+    session_id = str(uuid4())
+
+    response = post_chat([{"role": "user", "content": "hello"}], session_id=session_id)
+
+    assert response.status_code == 200
+    entries = [json.loads(line) for line in (tmp_path / f"{session_id}.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert [entry["type"] for entry in entries] == ["chat_message", "assistant_reply"]
 
 
 def test_chat_plants_each_fault_once_and_logs_with_normal_response_shape(monkeypatch, tmp_path):
@@ -151,8 +234,10 @@ def test_chat_plants_each_fault_once_and_logs_with_normal_response_shape(monkeyp
     assert "Add rate limiting" in observed[0]
     assert "### store.py" in observed[0]
     entries = [json.loads(line) for line in (tmp_path / f"{session_id}.jsonl").read_text(encoding="utf-8").splitlines()]
-    assert [entry["fault_id"] for entry in entries] == ["spoofable_key", "race_condition"]
-    assert all(entry["session_id"] == session_id and entry["time"] for entry in entries)
+    faults = [entry for entry in entries if entry["type"] == "fault_shown"]
+    assert [entry["data"]["fault_id"] for entry in faults] == ["spoofable_key", "race_condition"]
+    assert all(entry["data"]["file"] for entry in faults)
+    assert all(entry["session_id"] == session_id and entry["time"] and entry["type"] for entry in entries)
 
 
 def test_blocked_does_not_match_lock_keyword(monkeypatch, tmp_path):

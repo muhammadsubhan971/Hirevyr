@@ -1,5 +1,6 @@
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import type { ChatMessage } from "../components/types";
+import { getSessionId } from "./eventLog";
 
 const API_URL = "/api";
 
@@ -26,7 +27,7 @@ export function useChat(task: string, files: Record<string, string>) {
       const response = await fetch(`${API_URL}/chat`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ session_id: sessionId(), task, files, messages: conversation.slice(-20) }),
+        body: JSON.stringify({ session_id: getSessionId(), task, files, messages: conversation.slice(-20) }),
       });
       if (!response.ok) {
         let detail = `Request failed (${response.status})`;
@@ -59,12 +60,3 @@ export function useChat(task: string, files: Record<string, string>) {
   return { messages, draft, setDraft, busy, error, messagesHost, send, retry: () => request(messages) };
 }
 
-function sessionId() {
-  const key = "hirevyr-chat-session-id";
-  let value = sessionStorage.getItem(key);
-  if (!value) {
-    value = crypto.randomUUID();
-    sessionStorage.setItem(key, value);
-  }
-  return value;
-}

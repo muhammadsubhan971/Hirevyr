@@ -4,6 +4,7 @@ import tempfile
 import unittest
 import subprocess
 from pathlib import Path
+from runner import run_tests
 
 from runner.run_tests import RunnerError, run_task, validate_submission_source
 
@@ -11,6 +12,15 @@ from runner.run_tests import RunnerError, run_task, validate_submission_source
 ROOT = Path(__file__).resolve().parents[1]
 TASKS = ROOT / "tasks"
 HAS_RATE_LIMITER = (TASKS / "rate_limiter").is_dir()
+_ORIGINAL_RUNNER_ROOT = run_tests.ROOT
+
+
+def setUpModule():
+    run_tests.ROOT = Path(tempfile.gettempdir())
+
+
+def tearDownModule():
+    run_tests.ROOT = _ORIGINAL_RUNNER_ROOT
 
 
 def docker_available():
@@ -44,7 +54,7 @@ class RateLimiterAcceptanceTests(unittest.TestCase):
 class TimeoutAcceptanceTest(unittest.TestCase):
     @unittest.skipUnless(docker_available(), "Docker daemon is not available")
     def test_infinite_loop_submission_times_out(self):
-        with tempfile.TemporaryDirectory(prefix="hirevyr-test-", dir=ROOT) as temp_name:
+        with tempfile.TemporaryDirectory(prefix="hirevyr-test-") as temp_name:
             task = Path(temp_name) / "loop_task"
             (task / "loop").mkdir(parents=True)
             (task / "visible_tests").mkdir()
@@ -69,7 +79,7 @@ class RunnerHardeningTests(unittest.TestCase):
             validate_submission_source("helper.py", "x = '" + "é" * 26000 + "'\n")
 
     def test_run_task_overlays_submitted_files(self):
-        with tempfile.TemporaryDirectory(prefix="hirevyr-files-test-", dir=ROOT) as temp_name:
+        with tempfile.TemporaryDirectory(prefix="hirevyr-files-test-") as temp_name:
             task = Path(temp_name) / "overlay_task"
             starter = task / "starter"
             starter.mkdir(parents=True)
@@ -98,7 +108,7 @@ class RunnerHardeningTests(unittest.TestCase):
         for kind in ("module", "package"):
             for name in blocked:
                 with self.subTest(kind=kind, name=name), tempfile.TemporaryDirectory(
-                    prefix="hirevyr-name-test-", dir=ROOT
+                    prefix="hirevyr-name-test-"
                 ) as temp_name:
                     task = Path(temp_name) / "blocked_task"
                     layer = task / "candidate"
@@ -113,7 +123,7 @@ class RunnerHardeningTests(unittest.TestCase):
 
     @unittest.skipUnless(docker_available(), "Docker daemon is not available")
     def test_candidate_collection_error_is_failed(self):
-        with tempfile.TemporaryDirectory(prefix="hirevyr-collection-test-", dir=ROOT) as temp_name:
+        with tempfile.TemporaryDirectory(prefix="hirevyr-collection-test-") as temp_name:
             task = Path(temp_name) / "syntax_task"
             layer = task / "candidate"
             layer.mkdir(parents=True)

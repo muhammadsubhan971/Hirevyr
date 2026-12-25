@@ -1,7 +1,8 @@
 export type ChatMessage = { role: "user" | "assistant"; content: string };
 export type TestCase = { name?: string; outcome?: string; message?: string; [key: string]: unknown };
+export type CandidateErrorDetail = { type: string; file: string; line: number };
 export type TaskData = { task?: string; brief: string; files: Record<string, string>; readonly_files: Record<string, string> };
-export type TestResult = { status: string; visible_tests: TestCase[]; hidden: { passed: number; failed: number } };
+export type TestResult = { status: string; visible_tests: TestCase[]; hidden: { passed: number; failed: number }; error_detail?: CandidateErrorDetail };
 
 export const LANGUAGE_BY_EXTENSION: Record<string, { id: string; label: string }> = {
   py: { id: "python", label: "Python" },

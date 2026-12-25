@@ -5,10 +5,11 @@ from __future__ import annotations
 import json
 import re
 import threading
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from uuid import UUID
+
+from event_log import append_event
 
 
 class FaultController:
@@ -37,7 +38,7 @@ class FaultController:
                     raise ValueError(f"fault source is missing: {fault_id}/{target}")
                 code = code_path.read_text(encoding="utf-8")
                 used.add(fault_id)
-                self._log(session, fault_id)
+                self._log(session, fault_id, target)
                 return {
                     "id": fault_id,
                     "target_file": target,
@@ -64,19 +65,17 @@ class FaultController:
                 entry = json.loads(line)
             except json.JSONDecodeError:
                 continue
-            if isinstance(entry, dict) and entry.get("session_id") == session_id and isinstance(entry.get("fault_id"), str):
+            if not isinstance(entry, dict) or entry.get("session_id") != session_id:
+                continue
+            data = entry.get("data")
+            if entry.get("type") == "fault_shown" and isinstance(data, dict) and isinstance(data.get("fault_id"), str):
+                used.add(data["fault_id"])
+            elif isinstance(entry.get("fault_id"), str):
                 used.add(entry["fault_id"])
         return used
 
-    def _log(self, session_id: str, fault_id: str) -> None:
-        self.log_dir.mkdir(parents=True, exist_ok=True)
-        entry = {
-            "time": datetime.now(timezone.utc).isoformat(),
-            "session_id": session_id,
-            "fault_id": fault_id,
-        }
-        with (self.log_dir / f"{session_id}.jsonl").open("a", encoding="utf-8") as stream:
-            stream.write(json.dumps(entry, separators=(",", ":")) + "\n")
+    def _log(self, session_id: str, fault_id: str, file_name: str) -> None:
+        append_event(self.log_dir, session_id, "fault_shown", {"fault_id": fault_id, "file": file_name})
 
 
 fault_controller = FaultController()

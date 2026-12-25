@@ -14,6 +14,7 @@ import { languageFor } from "./components/types";
 import { useChat } from "./hooks/useChat";
 import { useTaskWorkspace } from "./hooks/useTaskWorkspace";
 import { useTerminal } from "./hooks/useTerminal";
+import { getSessionId, recordEvent } from "./hooks/eventLog";
 
 const DEFAULT_SETTINGS: EditorSettings = { theme: "system", fontSize: 13, tabSize: 4, wordWrap: false, minimap: false, autosave: true };
 
@@ -38,6 +39,19 @@ export default function Home() {
   const assistantPanel = useRef<ImperativePanelHandle>(null);
   const bottomPanel = useRef<ImperativePanelHandle>(null);
   const terminal = useTerminal(dark, panelTab === "terminal");
+  const previousFiles = useRef<Record<string, string> | null>(null);
+
+  useEffect(() => {
+    const before = previousFiles.current;
+    previousFiles.current = workspace.files;
+    if (!before) return;
+    const timers = Object.keys(workspace.files).flatMap((file) => {
+      const snapshot = workspace.files[file];
+      if (before[file] === undefined || before[file] === snapshot) return [];
+      return [window.setTimeout(() => recordEvent("code_edit", file, snapshot), 3000)];
+    });
+    return () => timers.forEach((timer) => window.clearTimeout(timer));
+  }, [workspace.files]);
 
   useEffect(() => {
     try {
@@ -82,7 +96,7 @@ export default function Home() {
       const response = await fetch("/api/submissions", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ task: "rate_limiter", files: workspace.files }),
+        body: JSON.stringify({ session_id: getSessionId(), task: "rate_limiter", files: workspace.files }),
       });
       if (!response.ok) {
         let detail = `Request failed (${response.status})`;
@@ -94,6 +108,11 @@ export default function Home() {
       }
       const result = await response.json() as import("./components/types").TestResult;
       setTestResult(result);
+      if (result.error_detail) {
+        const detail = result.error_detail;
+        terminal.write(`${detail.type} in ${detail.file}:${detail.line}`);
+        return;
+      }
       const cases = result.visible_tests || [];
       if (!cases.length) terminal.write("No visible test results returned.");
       cases.forEach((test) => terminal.write(`${test.outcome === "passed" ? "PASS" : "FAIL"} ${test.name || "Visible test"}${test.message ? ` - ${test.message}` : ""}`));
@@ -133,6 +152,7 @@ export default function Home() {
     if (targetFile && workspace.files[targetFile] !== undefined) {
       workspace.openFile(targetFile);
       workspace.updateFile(targetFile, code);
+      recordEvent("code_insert", targetFile, code);
       return;
     }
     if (workspace.activeFile !== "task" && !workspace.readonly && editorRef.current) {
@@ -140,6 +160,7 @@ export default function Home() {
       if (range) {
         editorRef.current.executeEdits("assistant-insert", [{ range, text: code, forceMoveMarkers: true }]);
         editorRef.current.focus();
+        recordEvent("code_insert", workspace.activeFile, code);
         return;
       }
     }
@@ -147,6 +168,7 @@ export default function Home() {
     if (!target) return;
     workspace.openFile(target);
     workspace.updateFile(target, `${workspace.files[target] || ""}\n${code}\n`);
+    recordEvent("code_insert", target, code);
   }
 
   async function copyCode(code: string) {

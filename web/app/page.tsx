@@ -21,7 +21,7 @@ export default function Home() {
   const [settings, setSettings] = useState<EditorSettings>(DEFAULT_SETTINGS);
   const [settingsReady, setSettingsReady] = useState(false);
   const workspace = useTaskWorkspace(settings.autosave, settingsReady);
-  const chat = useChat();
+  const chat = useChat(workspace.task?.task || "rate_limiter", { ...workspace.files, ...(workspace.task?.readonly_files || {}) });
   const [dark, setDark] = useState(true);
   const [secondsLeft, setSecondsLeft] = useState(42 * 60 + 18);
   const [cursor, setCursor] = useState({ line: 1, column: 1 });
@@ -129,7 +129,12 @@ export default function Home() {
     else panel.collapse();
   }
 
-  function insertCode(code: string) {
+  function insertCode(code: string, targetFile?: string) {
+    if (targetFile && workspace.files[targetFile] !== undefined) {
+      workspace.openFile(targetFile);
+      workspace.updateFile(targetFile, code);
+      return;
+    }
     if (workspace.activeFile !== "task" && !workspace.readonly && editorRef.current) {
       const range = editorRef.current.getSelection() || editorRef.current.getModel()?.getFullModelRange();
       if (range) {

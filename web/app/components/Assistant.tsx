@@ -15,7 +15,7 @@ type Props = {
   onRetry: () => void;
   onToggle: () => void;
   onCopy: (code: string) => void;
-  onInsert: (code: string) => void;
+  onInsert: (code: string, targetFile?: string) => void;
 };
 
 export default function Assistant({ messages, draft, busy, error, activeFile, messagesHost, onDraft, onSend, onRetry, onToggle, onCopy, onInsert }: Props) {
@@ -23,7 +23,7 @@ export default function Assistant({ messages, draft, busy, error, activeFile, me
     <div className="assistant-heading"><Sparkles size={16} className="assistant-mark" /><div><strong>Assistant</strong><small>Ask about your code</small></div><button title="Collapse assistant" onClick={onToggle}><PanelRightClose size={15} /></button></div>
     <div className="messages" ref={messagesHost}>
       {messages.length === 0 && <div className="assistant-welcome"><Sparkles size={19} /><h2>How can I help?</h2><p>Talk through the task, your approach, or an edge case. I will help you reason about the code.</p><button onClick={() => onDraft("How should I start?")}>How should I start?</button><button onClick={() => onDraft("What edge cases should I consider?")}>Suggest edge cases</button></div>}
-      {messages.map((message, index) => <div key={index} className={`chat-message ${message.role}`}>{message.role === "assistant" && <Sparkles size={14} className="small-assistant-mark" />}<div className="bubble"><ReactMarkdown components={{ code({ children, className }) { const code = String(children).replace(/\n$/, ""); const block = Boolean(className) || code.includes("\n"); if (!block) return <code className="inline-code">{children}</code>; return <div className="chat-code"><div className="chat-code-tools"><span>{className?.replace("language-", "") || "Code"}</span><button onClick={() => onCopy(code)}>Copy</button><button onClick={() => onInsert(code)}>Insert</button></div><pre><code>{code}</code></pre></div>; } }}>{message.content}</ReactMarkdown></div></div>)}
+      {messages.map((message, index) => <div key={index} className={`chat-message ${message.role}`}>{message.role === "assistant" && <Sparkles size={14} className="small-assistant-mark" />}<div className="bubble"><ReactMarkdown components={{ code({ children, className }) { const code = String(children).replace(/\n$/, ""); const block = Boolean(className) || code.includes("\n"); if (!block) return <code className="inline-code">{children}</code>; const info = className?.replace(/^language-/, "") || "Code"; const targetFile = info.endsWith(".py") ? info : undefined; return <div className="chat-code"><div className="chat-code-tools"><span>{info}</span><button onClick={() => onCopy(code)}>Copy</button><button onClick={() => onInsert(code, targetFile)}>Insert</button></div><pre><code>{code}</code></pre></div>; } }}>{message.content}</ReactMarkdown></div></div>)}
       {busy && <div className="chat-message assistant"><Sparkles size={14} className="small-assistant-mark" /><div className="bubble typing">Thinking...</div></div>}
       {error && <div className="request-error chat-error"><CircleAlert size={14} /><span>{error}</span><button onClick={onRetry}>Retry</button></div>}
     </div>

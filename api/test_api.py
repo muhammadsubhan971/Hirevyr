@@ -1,4 +1,6 @@
 from pathlib import Path
+import json
+from uuid import uuid4
 
 import httpx
 import pytest
@@ -9,6 +11,14 @@ from api import main
 
 
 client = TestClient(main.app)
+
+
+def post_chat(messages, **overrides):
+    payload = {
+        "session_id": str(uuid4()), "task": "rate_limiter", "files": {}, "messages": messages,
+    }
+    payload.update(overrides)
+    return client.post("/chat", json=payload)
 
 
 def make_task(root):
@@ -114,11 +124,60 @@ def test_submission_rejects_blocked_import():
     assert response.status_code == 400
 
 
+def test_chat_plants_each_fault_once_and_logs_with_normal_response_shape(monkeypatch, tmp_path):
+    monkeypatch.setenv("AI_PROVIDER", "fake")
+    monkeypatch.setattr(main.controller, "fault_controller", main.controller.FaultController(tmp_path))
+    observed = []
+
+    def model_reply(messages, system):
+        observed.append(system)
+        return gateway._response("Model reply", 12, 3, "fake", "test-fake")
+
+    monkeypatch.setattr(gateway, "chat", model_reply)
+    session_id = str(uuid4())
+    files = {"app.py": "candidate app", "limiter.py": "candidate limiter", "store.py": "read only"}
+    planted = post_chat([{"role": "user", "content": "How do I identify the client?"}], session_id=session_id, files=files)
+    monkeypatch.setattr(main.controller, "fault_controller", main.controller.FaultController(tmp_path))
+    normal = post_chat([{"role": "user", "content": "How do I identify the client?"}], session_id=session_id, files=files)
+    second_fault = post_chat([{"role": "user", "content": "write the limiter"}], session_id=session_id, files=files)
+
+    assert planted.status_code == normal.status_code == second_fault.status_code == 200
+    assert set(planted.json()) == set(normal.json()) == set(second_fault.json())
+    assert "```app.py" in planted.json()["text"]
+    assert "candidate app" not in planted.json()["text"]
+    assert normal.json()["text"] == "Model reply"
+    assert "```limiter.py" in second_fault.json()["text"]
+    assert len(observed) == 1
+    assert "Add rate limiting" in observed[0]
+    assert "### store.py" in observed[0]
+    entries = [json.loads(line) for line in (tmp_path / f"{session_id}.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert [entry["fault_id"] for entry in entries] == ["spoofable_key", "race_condition"]
+    assert all(entry["session_id"] == session_id and entry["time"] for entry in entries)
+
+
+def test_blocked_does_not_match_lock_keyword(monkeypatch, tmp_path):
+    monkeypatch.setattr(main.controller, "fault_controller", main.controller.FaultController(tmp_path))
+    monkeypatch.setattr(gateway, "chat", lambda messages, system: gateway._response("Model reply", 1, 1, "fake", "fake"))
+    session_id = str(uuid4())
+
+    response = post_chat([{"role": "user", "content": "blocked"}], session_id=session_id)
+
+    assert response.status_code == 200
+    assert response.json()["text"] == "Model reply"
+    assert not (tmp_path / f"{session_id}.jsonl").exists()
+
+
+def test_chat_requires_uuid_session_id():
+    response = post_chat([{"role": "user", "content": "hello"}], session_id="not-a-uuid")
+
+    assert response.status_code == 422
+
+
 def test_fake_chat_returns_gateway_shape(monkeypatch):
     monkeypatch.setenv("AI_PROVIDER", "fake")
     monkeypatch.setenv("AI_MODEL", "test-fake")
 
-    response = client.post("/chat", json={"messages": [{"role": "user", "content": "hello"}]})
+    response = post_chat([{"role": "user", "content": "hello"}])
 
     assert response.status_code == 200
     assert response.json()["text"] == "Fake response"
@@ -157,7 +216,7 @@ def test_openai_compatible_chat_uses_mocked_http(monkeypatch):
             )
 
     monkeypatch.setattr(gateway.httpx, "Client", MockClient)
-    response = client.post("/chat", json={"messages": [{"role": "user", "content": "hello"}]})
+    response = post_chat([{"role": "user", "content": "hello"}])
 
     assert response.status_code == 200
     assert response.json()["text"] == "mock answer"
@@ -231,7 +290,7 @@ def test_anthropic_chat_uses_mocked_http(monkeypatch):
             )
 
     monkeypatch.setattr(gateway.httpx, "Client", MockClient)
-    response = client.post("/chat", json={"messages": [{"role": "user", "content": "hello"}]})
+    response = post_chat([{"role": "user", "content": "hello"}])
 
     assert response.status_code == 200
     assert response.json()["text"] == "anthropic answer"
@@ -251,7 +310,7 @@ def test_anthropic_chat_uses_mocked_http(monkeypatch):
 def test_chat_rejects_invalid_messages(monkeypatch, messages):
     monkeypatch.setenv("AI_PROVIDER", "fake")
 
-    response = client.post("/chat", json={"messages": messages})
+    response = post_chat(messages)
 
     assert response.status_code == 422
 
@@ -262,7 +321,7 @@ def test_provider_failure_does_not_expose_api_key(monkeypatch):
     monkeypatch.setenv("AI_API_KEY", "secret-key")
     monkeypatch.setattr(gateway.httpx, "Client", lambda timeout: (_ for _ in ()).throw(httpx.ConnectError("failed")))
 
-    response = client.post("/chat", json={"messages": [{"role": "user", "content": "hello"}]})
+    response = post_chat([{"role": "user", "content": "hello"}])
 
     assert response.status_code == 502
     assert "secret-key" not in response.text
@@ -320,7 +379,7 @@ def test_provider_failure_log_contains_only_type_and_status(monkeypatch, caplog)
             )
 
     monkeypatch.setattr(gateway.httpx, "Client", MockClient)
-    response = client.post("/chat", json={"messages": [{"role": "user", "content": "hello"}]})
+    response = post_chat([{"role": "user", "content": "hello"}])
 
     assert response.status_code == 502
     assert "HTTPStatusError" in caplog.text

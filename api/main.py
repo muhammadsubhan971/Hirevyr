@@ -6,12 +6,13 @@ import logging
 import re
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-from ai import gateway
+from ai import controller, gateway
 from runner import run_tests
 
 
@@ -38,7 +39,10 @@ class Submission(BaseModel):
 
 
 class ChatRequest(BaseModel):
+    session_id: UUID
+    task: str
     messages: list[dict[str, str]]
+    files: dict[str, str]
 
 
 def _task_dir(task: str) -> Path:
@@ -112,6 +116,7 @@ def submit(submission: Submission) -> dict[str, Any]:
 
 @app.post("/chat")
 def chat(request: ChatRequest) -> dict[str, Any]:
+    task_dir = _task_dir(request.task)
     if not request.messages:
         raise HTTPException(status_code=422, detail="at least one message is required")
     if len(request.messages) > 20:
@@ -129,8 +134,34 @@ def chat(request: ChatRequest) -> dict[str, Any]:
         messages.append({"role": role, "content": content})
     if messages[-1]["role"] != "user":
         raise HTTPException(status_code=422, detail="last message must be from the user")
+    extra_files = 0
+    for name, content in request.files.items():
+        if name == "store.py":
+            pass
+        elif name in ALLOWED_FILES:
+            pass
+        else:
+            if name in {"conftest.py"} or name.startswith("test_") or not EXTRA_FILE_NAME.fullmatch(name) or name[:-3] in run_tests.BLOCKED_IMPORT_NAMES:
+                raise HTTPException(status_code=400, detail="invalid filename")
+            extra_files += 1
+            if extra_files > MAX_EXTRA_FILES:
+                raise HTTPException(status_code=400, detail="at most 10 extra Python files are allowed")
+        if len(content.encode("utf-8")) > MAX_FILE_BYTES:
+            raise HTTPException(status_code=413, detail="file exceeds 50 KB")
+        if name != "store.py":
+            try:
+                run_tests.validate_submission_source(name, content)
+            except run_tests.RunnerError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+    brief = (task_dir / "brief.md").read_text(encoding="utf-8")
+    current_files = "\n\n".join(f"### {name}\n```python\n{content}\n```" for name, content in sorted(request.files.items()))
+    system = f"{SYSTEM_PROMPT}\n\nTask brief:\n{brief}\n\nCurrent files:\n{current_files or '(no files supplied)'}"
     try:
-        return gateway.chat(messages, SYSTEM_PROMPT)
+        planted = controller.fault_controller.trigger(task_dir, str(request.session_id), messages[-1]["content"])
+        if planted:
+            text = f"{planted['reply_text']}\n\n```{planted['target_file']}\n{planted['code'].rstrip()}\n```"
+            return gateway.text_response(text, messages, system)
+        return gateway.chat(messages, system)
     except gateway.GatewayError as exc:
         logger.warning(
             "AI chat provider failure: exception_type=%s http_status=%s",

@@ -41,6 +41,14 @@ def _response(text: str, input_tokens: int, output_tokens: int, provider: str, m
     }
 
 
+def text_response(text: str, messages: list[dict[str, str]], system: str) -> dict[str, Any]:
+    """Build the usual provider response envelope for a locally generated reply."""
+    provider, model, _, _ = _settings()
+    input_tokens = max(1, (len(system) + sum(len(item["content"]) for item in messages) + 3) // 4)
+    output_tokens = max(1, (len(text) + 3) // 4)
+    return _response(text, input_tokens, output_tokens, provider, model or provider)
+
+
 def chat(messages: list[dict[str, str]], system: str) -> dict[str, Any]:
     provider, model, api_key, base_url = _settings()
     if provider == "fake":

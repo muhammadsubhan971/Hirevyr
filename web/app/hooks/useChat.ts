@@ -8,7 +8,7 @@ function requestError(error: unknown) {
   return error instanceof Error ? error.message : "The chat request failed.";
 }
 
-export function useChat() {
+export function useChat(task: string, files: Record<string, string>) {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
@@ -26,7 +26,7 @@ export function useChat() {
       const response = await fetch(`${API_URL}/chat`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ messages: conversation.slice(-20) }),
+        body: JSON.stringify({ session_id: sessionId(), task, files, messages: conversation.slice(-20) }),
       });
       if (!response.ok) {
         let detail = `Request failed (${response.status})`;
@@ -44,7 +44,7 @@ export function useChat() {
     } finally {
       setBusy(false);
     }
-  }, []);
+  }, [files, task]);
 
   async function send(event: FormEvent) {
     event.preventDefault();
@@ -57,4 +57,14 @@ export function useChat() {
   }
 
   return { messages, draft, setDraft, busy, error, messagesHost, send, retry: () => request(messages) };
+}
+
+function sessionId() {
+  const key = "hirevyr-chat-session-id";
+  let value = sessionStorage.getItem(key);
+  if (!value) {
+    value = crypto.randomUUID();
+    sessionStorage.setItem(key, value);
+  }
+  return value;
 }

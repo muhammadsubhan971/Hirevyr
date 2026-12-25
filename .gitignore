@@ -3,3 +3,5 @@ hirevyr-output-*/
 __pycache__/
 *.zip
 .env
+node_modules/
+.next/

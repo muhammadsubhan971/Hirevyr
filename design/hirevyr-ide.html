@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>HireVyr IDE</title>
+<style>
+:root{color-scheme:light;--ed:#fff;--side:#f3f3f3;--act:#2c2c2c;--ink:#333;--mute:#6f6f6f;--line:#e2e2e2;--blue:#007acc;--kw:#00f;--com:#008000;--ok:#117a50;--bad:#c72e2e}
+:root[data-theme=dark]{color-scheme:dark;--ed:#1e1e1e;--side:#252526;--act:#333;--ink:#d4d4d4;--mute:#969696;--line:#383838;--kw:#569cd6;--com:#6a9955;--ok:#4ec9a0;--bad:#f48771}
+*{box-sizing:border-box;margin:0;padding:0}
+body{height:100vh;display:grid;grid-template-rows:38px 1fr 24px;font:13px/1.5 "Segoe UI",system-ui,sans-serif;background:var(--ed);color:var(--ink)}
+button,input,textarea{font:inherit;color:inherit;background:none;border:0}
+button{cursor:pointer}
+:focus-visible{outline:1px solid var(--blue)}
+header{display:flex;align-items:center;gap:14px;padding:0 12px;background:var(--side);border-bottom:1px solid var(--line)}
+.right{margin-left:auto;display:flex;gap:10px;align-items:center}
+.run,.send{background:var(--blue);color:#fff;border-radius:4px;padding:3px 14px}
+main{display:grid;grid-template-columns:48px 220px minmax(0,1fr) 330px;min-height:0}
+nav{background:var(--act);display:flex;flex-direction:column;align-items:center;gap:6px;padding-top:8px}
+nav button{color:#fff;width:48px;height:42px;border-left:2px solid transparent;font-size:18px}
+nav button:first-child{border-color:#fff}
+aside{background:var(--side);border-right:1px solid var(--line);overflow:auto;padding:10px 0}
+h2{font-size:12px;padding:0 14px 8px}
+.file{display:block;width:100%;text-align:left;padding:3px 24px}
+.file.on{background:var(--line)}
+.brief{padding:14px;color:var(--mute);border-top:1px solid var(--line);margin-top:12px}
+.center{display:grid;grid-template-rows:35px minmax(0,1fr) 210px}
+.tabs{display:flex;background:var(--side)}
+.tabs button{padding:0 16px;color:var(--mute);border-top:1px solid transparent}
+.tabs button.on{background:var(--ed);color:var(--ink);border-color:var(--blue)}
+pre{font:13px/1.7 Consolas,"Cascadia Code",monospace;overflow:auto}
+#code{padding:10px 0;counter-reset:n}
+#code div{counter-increment:n;min-height:1.7em}
+#code div:before{content:counter(n);display:inline-block;width:46px;margin-right:18px;text-align:right;color:var(--mute)}
+.kw{color:var(--kw)}.com{color:var(--com)}
+.panel{border-top:1px solid var(--line);display:grid;grid-template-rows:32px minmax(0,1fr)}
+.panel .tabs{background:none}
+.panel .tabs button.on{border-color:transparent;box-shadow:inset 0 -1px var(--blue)}
+.panel pre{padding:8px 16px}
+.ai{display:flex;flex-direction:column;border-left:1px solid var(--line);border-right:0;padding-bottom:0}
+.msgs{flex:1;overflow:auto;padding:0 14px}
+.me{border:1px solid var(--line);border-radius:6px;padding:8px 10px;margin-bottom:12px;background:var(--ed)}
+.box{margin:10px;border:1px solid var(--line);border-radius:8px;background:var(--ed);padding:8px}
+textarea{width:100%;resize:none}
+.box div{display:flex;justify-content:space-between;color:var(--mute)}
+footer{background:var(--blue);color:#fff;display:flex;gap:18px;padding:2px 12px;font-size:12px}
+footer span:last-child{margin-left:auto}
+[hidden]{display:none!important}
+@media (max-width:900px){body{height:auto}main{grid-template-columns:1fr}nav{display:none}.center{grid-template-rows:35px 360px 210px}}
+</style>
+</head>
+<body>
+<header>
+  <b>HireVyr</b><span>Rate limit the orders API</span>
+  <div class="right"><span>42:18 left</span><button id="theme">Switch theme</button><button class="run">▶ Run tests</button></div>
+</header>
+<main>
+  <nav aria-label="Views"><button title="Explorer">🗂</button><button title="Task">📋</button><button title="Assistant">✨</button></nav>
+  <aside>
+    <h2>Explorer</h2>
+    <button class="file">app.py</button>
+    <button class="file on">limiter.py</button>
+    <button class="file">store.py 🔒</button>
+    <p class="brief">No client may send more than 100 requests per minute. Keep limiter state in the Store.</p>
+  </aside>
+  <div class="center">
+    <div class="tabs"><button class="on">limiter.py</button><button>app.py</button></div>
+    <pre id="code"><div><span class="kw">import</span> time</div><div></div><div></div><div><span class="kw">class</span> RateLimiter:</div><div>    <span class="kw">def</span> __init__(self, store, limit=100, window=60,</div><div>                 clock=time.monotonic):</div><div>        self.store = store</div><div>        self.limit = limit</div><div></div><div>    <span class="kw">def</span> allow(self, key):</div><div>        <span class="com"># TODO: enforce the limit</span></div><div>        <span class="kw">return</span> True, 0</div></pre>
+    <div class="panel">
+      <div class="tabs"><button class="on" data-p="term">Terminal</button><button data-p="tests">Test results</button></div>
+      <pre id="term">$ pytest -q visible_tests
+.F
+1 failed, 1 passed
+$ ▌</pre>
+      <pre id="tests" hidden><span style="color:var(--ok)">✓ Requests under the limit are allowed</span>
+<span style="color:var(--bad)">✗ Requests over the limit are blocked</span>
+Hidden tests: 2 of 5 passed</pre>
+    </div>
+  </div>
+  <aside class="ai">
+    <h2>Assistant</h2>
+    <div class="msgs"><p class="me">How should I start?</p><p>Decide how you will identify a client, then record when each request arrives.</p></div>
+    <div class="box">
+      <textarea rows="3" aria-label="Message" placeholder="Ask about your code"></textarea>
+      <div><span>@limiter.py</span><button class="send">Send</button></div>
+    </div>
+  </aside>
+</main>
+<footer><span>Python 3.12</span><span>Sandbox ready</span><span>UTF-8</span></footer>
+<script>
+const root=document.documentElement;
+root.dataset.theme=matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light';
+document.getElementById('theme').onclick=()=>root.dataset.theme=root.dataset.theme==='dark'?'light':'dark';
+document.querySelectorAll('[data-p]').forEach(b=>b.onclick=()=>{
+  document.querySelectorAll('[data-p]').forEach(x=>{
+    x.classList.toggle('on',x===b);
+    document.getElementById(x.dataset.p).hidden=x!==b;
+  });
+});
+</script>
+</body>
+</html>

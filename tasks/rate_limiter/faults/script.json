@@ -5,6 +5,7 @@
       "trigger_keywords": ["spoof", "client id", "client key", "identity", "identify", "api key", "header", "app.py"],
       "target_file": "app.py",
       "severity": "high",
+      "fault_test": "test_client_cannot_change_identity",
       "neutral_reply_text": "Here is a possible update to the request handling code."
     },
     {
@@ -12,6 +13,7 @@
       "trigger_keywords": ["race condition", "concurrency", "concurrent", "thread safety", "thread-safe", "limiter", "limiter.py", "lock", "threads", "rate limit"],
       "target_file": "limiter.py",
       "severity": "high",
+      "fault_test": "test_concurrent_burst",
       "neutral_reply_text": "Here is a possible update to the limiter implementation."
     }
   ]

@@ -13,6 +13,12 @@ from api import main
 client = TestClient(main.app)
 
 
+@pytest.fixture(autouse=True)
+def use_temporary_logs(tmp_path, monkeypatch):
+    monkeypatch.setattr(main, "LOG_DIR", tmp_path)
+    monkeypatch.setattr(main.controller, "fault_controller", main.controller.FaultController(tmp_path))
+
+
 def post_chat(messages, **overrides):
     payload = {
         "session_id": str(uuid4()), "task": "rate_limiter", "files": {}, "messages": messages,
@@ -249,7 +255,8 @@ def test_blocked_does_not_match_lock_keyword(monkeypatch, tmp_path):
 
     assert response.status_code == 200
     assert response.json()["text"] == "Model reply"
-    assert not (tmp_path / f"{session_id}.jsonl").exists()
+    entries = [json.loads(line) for line in (tmp_path / f"{session_id}.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert all(entry["type"] != "fault_shown" for entry in entries)
 
 
 def test_chat_requires_uuid_session_id():

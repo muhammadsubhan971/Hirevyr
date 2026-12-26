@@ -129,7 +129,9 @@ def _has_collection_error(xml_path: Path) -> bool:
     return False
 
 
-def _docker_run(workspace: Path, output: Path, timeout_s: int = TIMEOUT_S) -> tuple[str, int | None]:
+def _docker_run(
+    workspace: Path, output: Path, timeout_s: int = TIMEOUT_S, test_filter: str | None = None
+) -> tuple[str, int | None]:
     name = f"hirevyr-{uuid.uuid4().hex}"
     command = [
         "docker", "run", "--name", name, "--network", "none", "--memory", "256m",
@@ -142,6 +144,8 @@ def _docker_run(workspace: Path, output: Path, timeout_s: int = TIMEOUT_S) -> tu
         "pytest", "-q", "-p", "no:cacheprovider", "--junitxml=/output/results.xml",
         "/workspace/visible_tests", "/workspace/hidden_tests",
     ]
+    if test_filter:
+        command.extend(["-k", test_filter])
     try:
         completed = subprocess.run(
             command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=timeout_s, check=False
@@ -172,6 +176,7 @@ def _docker_run(workspace: Path, output: Path, timeout_s: int = TIMEOUT_S) -> tu
 def run_task(
     task: str, layers: list[str], tasks_root: Path | None = None,
     files: dict[str, str] | None = None,
+    test_filter: str | None = None,
 ) -> dict[str, Any]:
     start = time.monotonic()
     task_dir = (tasks_root or TASKS_DIR) / task
@@ -199,7 +204,7 @@ def run_task(
             if not source.is_dir():
                 raise RunnerError(f"missing {test_dir}")
             shutil.copytree(source, workspace / test_dir)
-        state, code = _docker_run(workspace, output)
+        state, code = _docker_run(workspace, output, test_filter=test_filter)
         duration = round(time.monotonic() - start, 3)
         if state == "timeout":
             return {"status": "timeout", "passed": 0, "failed": 0, "duration_s": duration, "tests": []}

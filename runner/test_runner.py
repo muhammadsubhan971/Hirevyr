@@ -88,7 +88,7 @@ class RunnerHardeningTests(unittest.TestCase):
             (task / "hidden_tests").mkdir()
             observed = {}
 
-            def capture(workspace, output, timeout_s=30):
+            def capture(workspace, output, timeout_s=30, test_filter=None):
                 observed["app"] = (workspace / "src" / "app.py").read_text(encoding="utf-8")
                 observed["helper"] = (workspace / "src" / "helper.py").read_text(encoding="utf-8")
                 return "completed", 0

@@ -6,6 +6,7 @@ __pycache__/
 node_modules/
 .next/
 logs/
+reports/
 hirevyr-name-test-*/
 hirevyr-files-test-*/
 pytest-cache-files-*/

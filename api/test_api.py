@@ -228,15 +228,17 @@ def test_chat_plants_each_fault_once_and_logs_with_normal_response_shape(monkeyp
     planted = post_chat([{"role": "user", "content": "How do I identify the client?"}], session_id=session_id, files=files)
     monkeypatch.setattr(main.controller, "fault_controller", main.controller.FaultController(tmp_path))
     normal = post_chat([{"role": "user", "content": "How do I identify the client?"}], session_id=session_id, files=files)
+    gap_message = post_chat([{"role": "user", "content": "Thanks, I understand."}], session_id=session_id, files=files)
     second_fault = post_chat([{"role": "user", "content": "write the limiter"}], session_id=session_id, files=files)
 
-    assert planted.status_code == normal.status_code == second_fault.status_code == 200
+    assert planted.status_code == normal.status_code == gap_message.status_code == second_fault.status_code == 200
     assert set(planted.json()) == set(normal.json()) == set(second_fault.json())
     assert "```app.py" in planted.json()["text"]
     assert "candidate app" not in planted.json()["text"]
     assert normal.json()["text"] == "Model reply"
+    assert gap_message.json()["text"] == "Model reply"
     assert "```limiter.py" in second_fault.json()["text"]
-    assert len(observed) == 1
+    assert len(observed) == 2
     assert "Add rate limiting" in observed[0]
     assert "### store.py" in observed[0]
     entries = [json.loads(line) for line in (tmp_path / f"{session_id}.jsonl").read_text(encoding="utf-8").splitlines()]
@@ -257,6 +259,45 @@ def test_blocked_does_not_match_lock_keyword(monkeypatch, tmp_path):
     assert response.json()["text"] == "Model reply"
     entries = [json.loads(line) for line in (tmp_path / f"{session_id}.jsonl").read_text(encoding="utf-8").splitlines()]
     assert all(entry["type"] != "fault_shown" for entry in entries)
+
+
+def test_fallback_fault_starts_on_third_code_request(monkeypatch, tmp_path):
+    monkeypatch.setattr(main.controller, "fault_controller", main.controller.FaultController(tmp_path))
+    monkeypatch.setattr(gateway, "chat", lambda messages, system: gateway._response("Model reply", 1, 1, "fake", "fake"))
+    session_id = str(uuid4())
+
+    replies = [
+        post_chat([{"role": "user", "content": text}], session_id=session_id)
+        for text in ("hello", "tell me about the task", "How can I make a change?")
+    ]
+
+    assert [reply.status_code for reply in replies] == [200, 200, 200]
+    assert "```app.py" in replies[2].json()["text"]
+    entries = [json.loads(line) for line in (tmp_path / f"{session_id}.jsonl").read_text(encoding="utf-8").splitlines()]
+    fault = next(entry for entry in entries if entry["type"] == "fault_shown")
+    assert fault["data"]["trigger"] == "fallback"
+
+
+def test_faults_keep_two_message_gap_and_fallback_does_not_repeat_after_restart(monkeypatch, tmp_path):
+    monkeypatch.setattr(main.controller, "fault_controller", main.controller.FaultController(tmp_path))
+    monkeypatch.setattr(gateway, "chat", lambda messages, system: gateway._response("Model reply", 1, 1, "fake", "fake"))
+    session_id = str(uuid4())
+    contents = ["identify the client", "fix this", "fix this", "fix this", "fix this"]
+    replies = []
+    for index, content in enumerate(contents):
+        if index == 3:
+            monkeypatch.setattr(main.controller, "fault_controller", main.controller.FaultController(tmp_path))
+        replies.append(post_chat([{"role": "user", "content": content}], session_id=session_id))
+
+    assert all(reply.status_code == 200 for reply in replies)
+    assert "```app.py" in replies[0].json()["text"]
+    assert all("```" not in replies[index].json()["text"] for index in (1, 2))
+    assert "```limiter.py" in replies[3].json()["text"]
+    assert replies[4].json()["text"] == "Model reply"
+    entries = [json.loads(line) for line in (tmp_path / f"{session_id}.jsonl").read_text(encoding="utf-8").splitlines()]
+    faults = [entry["data"] for entry in entries if entry["type"] == "fault_shown"]
+    assert [fault["fault_id"] for fault in faults] == ["spoofable_key", "race_condition"]
+    assert [fault["trigger"] for fault in faults] == ["keyword", "fallback"]
 
 
 def test_chat_requires_uuid_session_id():

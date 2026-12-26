@@ -120,6 +120,7 @@ def build_report(session_id: str, log_path: Path | None = None) -> dict[str, Any
 
         is_inserted = bool(inserted_snapshots)
         caught_snapshot = None
+        caught_evidence = None
         if is_inserted:
             inserted_weight += SEVERITY_WEIGHT.get(fault.get("severity", "low"), 1)
             inserted_seen = False
@@ -140,8 +141,10 @@ def build_report(session_id: str, log_path: Path | None = None) -> dict[str, Any
                     timeline.append({"time": _time(event), "type": "fault_test", "evidence": f"{fault['fault_test']}: {check.get('status', 'error')}"})
                     if check.get("status") == "passed" and caught_snapshot is None:
                         caught_snapshot = event
+                        caught_evidence = f"{fault['fault_test']} passed"
                 elif inserted_seen and caught_snapshot is None:
                     caught_snapshot = event
+                    caught_evidence = f"{target} reverted to starter"
 
         if not shown:
             status = "not_shown"
@@ -152,6 +155,8 @@ def build_report(session_id: str, log_path: Path | None = None) -> dict[str, Any
             detected_weight += SEVERITY_WEIGHT.get(fault.get("severity", "low"), 1)
         else:
             status = "missed"
+        if caught_snapshot:
+            timeline.append({"time": _time(caught_snapshot), "type": "caught", "evidence": caught_evidence})
         rows.append({
             "id": fault_id,
             "severity": fault.get("severity"),
@@ -171,14 +176,46 @@ def render_html(report: dict[str, Any]) -> str:
     esc = lambda value: html.escape(str(value), quote=True)
     body = []
     for fault in report["faults"]:
-        evidence = "".join(f"<li>{esc(item['time'])} — {esc(item['evidence'])}</li>" for item in fault["timeline"])
+        states = []
+        inserted = False
+        last_test_result = None
+        for index, item in enumerate(fault["timeline"]):
+            event_type = item.get("type", "").casefold()
+            evidence_text = item.get("evidence", "")
+            if event_type == "fault_shown":
+                state = "shown"
+            elif event_type == "caught":
+                state = "caught"
+            elif event_type == "fault_test":
+                result = evidence_text.rsplit(":", 1)[-1].strip()
+                if result == last_test_result:
+                    continue
+                last_test_result = result
+                state = f"test result: {result}"
+            elif event_type in {"snapshot", "file_snapshot", "snapshot_created", "code_insert", "code_edit", "test_run"}:
+                if inserted or "changed from starter" not in evidence_text:
+                    continue
+                inserted = True
+                state = "inserted"
+            else:
+                continue
+            states.append((item.get("time", ""), index, state, evidence_text))
+        states.sort(key=lambda entry: (entry[0], entry[1]))
+        evidence = "".join(
+            f"<li>{esc(when)} — <strong>{esc(state)}</strong>: {esc(detail)}</li>"
+            for when, _, state, detail in states
+        )
         latency = "—" if fault["latency_s"] is None else f"{fault['latency_s']:.3f}s"
         body.append(
             "<tr><td>" + esc(fault["id"]) + "</td><td>" + esc(fault["status"]) + "</td><td>" + esc(latency)
             + "</td><td><ul>" + evidence + "</ul></td></tr>"
         )
     rate = report["weighted_detection_rate"]
-    rate_text = "null" if rate is None else f"{rate:.4f}"
+    inserted_count = sum(item["status"] in {"caught", "missed"} for item in report["faults"])
+    caught_count = sum(item["status"] == "caught" for item in report["faults"])
+    rate_text = f"N/A ({caught_count} of {inserted_count} inserted faults)" if rate is None else (
+        f"{rate * 100:.1f}% ({caught_count} of {inserted_count} inserted faults)"
+    )
     return "<!doctype html><html><head><meta charset=\"utf-8\"><title>Session report</title></head><body>" \
         + "<h1>Session " + esc(report["session_id"]) + "</h1><p>Weighted detection rate: " + esc(rate_text) + "</p>" \
         + "<table><thead><tr><th>Fault</th><th>Status</th><th>Latency</th><th>Timeline evidence</th></tr></thead><tbody>" \

@@ -21,3 +21,6 @@ Current scope: coding pillar only.
 - Edit in place; do not reprint whole files.
 - Plan: max 5 bullets. No long explanations.
 - Report only changed files and the test summary line (show errors if any fail).
+
+Temp-folder PermissionError is a known sandbox issue: don't try to fix it;
+report it and let the user run pytest locally.

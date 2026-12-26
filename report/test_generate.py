@@ -66,7 +66,7 @@ def test_render_html_escapes_all_log_content():
         "weighted_detection_rate": None,
         "faults": [{
             "id": "<fault>", "status": "missed", "latency_s": None,
-            "timeline": [{"time": "<time>", "evidence": "<script>alert(1)</script>"}],
+            "timeline": [{"time": "<time>", "type": "fault_shown", "evidence": "<script>alert(1)</script>"}],
         }],
     }
 
@@ -76,3 +76,35 @@ def test_render_html_escapes_all_log_content():
     assert "&lt;fault&gt;" in page
     assert "&lt;script&gt;alert(1)&lt;/script&gt;" in page
     assert "<script>alert(1)</script>" not in page
+
+
+def test_html_shows_chronological_state_changes_and_rate_counts():
+    report = {
+        "session_id": "sample",
+        "weighted_detection_rate": 0.75,
+        "faults": [
+            {
+                "id": "caught-fault", "status": "caught", "latency_s": 3.0,
+                "timeline": [
+                    {"time": "2026-01-01T00:00:02+00:00", "type": "code_insert", "evidence": "app.py changed from starter"},
+                    {"time": "2026-01-01T00:00:04+00:00", "type": "fault_test", "evidence": "check: passed"},
+                    {"time": "2026-01-01T00:00:01+00:00", "type": "fault_shown", "evidence": "fault shown"},
+                    {"time": "2026-01-01T00:00:03+00:00", "type": "fault_test", "evidence": "check: failed"},
+                    {"time": "2026-01-01T00:00:03.500+00:00", "type": "fault_test", "evidence": "check: failed"},
+                    {"time": "2026-01-01T00:00:04+00:00", "type": "snapshot", "evidence": "app.py matches starter"},
+                    {"time": "2026-01-01T00:00:04+00:00", "type": "caught", "evidence": "check passed"},
+                ],
+            },
+            {"id": "missed-fault", "status": "missed", "latency_s": None, "timeline": []},
+            {"id": "not-shown", "status": "not_shown", "latency_s": None, "timeline": []},
+        ],
+    }
+
+    page = generate.render_html(report)
+
+    assert "75.0% (1 of 2 inserted faults)" in page
+    assert "matches starter" not in page
+    assert page.count("test result: failed") == 1
+    labels = ["shown", "inserted", "test result: failed", "test result: passed", "caught"]
+    positions = [page.index(f"<strong>{label}</strong>") for label in labels]
+    assert positions == sorted(positions)
